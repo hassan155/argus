@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" role="img" aria-labelledby="title desc">
+  <title id="title">Argus mark</title>
+  <desc id="desc">A strict four-way symmetric geometric lattice, rendered in black and white.</desc>
+  <rect width="48" height="48" rx="12" fill="#000000"/>
+  <g fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="square" stroke-linejoin="miter">
+    <path d="M24 8 40 24 24 40 8 24Z"/>
+    <path d="M24 16 32 24 24 32 16 24Z"/>
+    <path d="M24 8v8M40 24h-8M24 40v-8M8 24h8"/>
+  </g>
+</svg>
