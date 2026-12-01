@@ -9,7 +9,8 @@
     "lint": "oxlint",
     "test": "node --experimental-strip-types --test",
     "preview": "vite preview",
-    "demo": "npm run build && node --experimental-strip-types src/cli/index.ts --demo"
+    "demo": "npm run build && node --experimental-strip-types src/cli/index.ts --demo",
+    "stdin": "npm run build && node --experimental-strip-types src/cli/index.ts --stdin"
   },
   "dependencies": {
     "react": "^19.3.1",

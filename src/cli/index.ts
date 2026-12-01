@@ -2,9 +2,11 @@
 import { startServer } from '../server/server.ts'
 
 const args = new Set(process.argv.slice(2))
-if (!args.has('--demo')) {
-  console.error('Milestone 1 currently supports demo mode. Run: npm run demo')
+const stdinMode = args.has('--stdin')
+const demoMode = args.has('--demo')
+if (!stdinMode && !demoMode) {
+  console.error('Choose a mode: npm run demo or node --experimental-strip-types src/cli/index.ts --stdin')
   process.exitCode = 2
 } else {
-  startServer({ demo: true, open: !args.has('--no-open') })
+  startServer({ demo: demoMode, stdin: stdinMode, open: !args.has('--no-open') })
 }

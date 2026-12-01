@@ -4,7 +4,7 @@
 
 Argus is an early-stage, local-only event stream demo for exploring application and HTTP-style events in a browser dashboard. It runs on your machine, keeps a bounded in-memory event history, and streams updates to the UI over Server-Sent Events.
 
-> **Project status:** early development. The current CLI supports demo mode only. Stdin capture, file tailing, reverse proxy capture, pluggable parsers, request replay, and production npm packaging are not implemented yet. The three current tests cover demo event generation only.
+> **Project status:** early development. The CLI supports a local demo mode and newline-delimited JSON (NDJSON) ingestion from stdin. File tailing, reverse proxy capture, pluggable parsers, request replay, and production npm packaging are not implemented yet.
 
 ## What works today
 
@@ -34,6 +34,15 @@ The demo command builds the dashboard, starts the local server, and opens the br
 ARGUS_PORT=5000 npm run demo
 ```
 
+To stream newline-delimited JSON logs into the dashboard, build and run stdin mode:
+
+```sh
+npm run build
+npm run stdin
+```
+
+Each non-empty line must be a JSON object. Argus normalizes common event fields and places unrecognized fields in `details`. Sensitive fields such as passwords, tokens, secrets, and authorization values are recursively replaced before an event is stored or streamed. Invalid records are reported and skipped; a line longer than 1 MiB is discarded, after which ingestion resumes at the next newline. Set `ARGUS_PORT` to use a different port. To pipe a log file, use `cat app.ndjson | npm run stdin`.
+
 For frontend-only development with Vite hot reload:
 
 ```sh
@@ -50,7 +59,7 @@ npm run build
 npm run lint
 ```
 
-The current test suite has three Node.js tests for demo event generation. Oxlint currently reports two React warnings; it exits successfully with no lint errors. These checks do not constitute broad integration or security coverage.
+The Node.js test suite covers demo event generation, NDJSON parsing and normalization, oversized-line recovery, and recursive sensitive-field redaction. Oxlint currently reports two React warnings; it exits successfully with no lint errors. These checks do not constitute broad integration or security coverage.
 
 ## Architecture
 

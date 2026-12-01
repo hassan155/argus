@@ -1,5 +1,7 @@
 import { createServer, type ServerResponse } from 'node:http'
 import { makeDemoEvent } from './demo.ts'
+import { createNdjsonReader } from './ingest.ts'
+import { redactSensitive } from './redact.ts'
 import type { LogEvent, StreamSnapshot } from './event-types.js'
 
 const HOST = '127.0.0.1'
@@ -23,7 +25,15 @@ function publish(event: LogEvent) {
 }
 
 export function addEvent(event: LogEvent) {
-  publish(event)
+  publish(redactSensitive(event))
+}
+
+export function attachStdin(input: NodeJS.ReadableStream = process.stdin) {
+  const reader = createNdjsonReader(addEvent)
+  input.setEncoding('utf8')
+  input.on('data', (chunk: string) => reader.write(chunk))
+  input.on('end', () => reader.end())
+  input.on('error', (error: Error) => console.error(`Stdin read error: ${error.message}`))
 }
 
 function serveUi(pathname: string, res: ServerResponse) {
@@ -89,10 +99,11 @@ const server = createServer((req, res) => {
   res.writeHead(405, { allow: 'GET, HEAD' }).end()
 })
 
-export function startServer(options: { demo?: boolean; open?: boolean } = {}) {
+export function startServer(options: { demo?: boolean; stdin?: boolean; open?: boolean } = {}) {
   server.listen(PORT, HOST, () => {
     console.log(`Argus listening at http://${HOST}:${PORT}`)
     if (options.demo) startDemo()
+    if (options.stdin) attachStdin()
     if (options.open) {
       const { spawn } = requireChildProcess()
       const command = process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? 'cmd' : 'xdg-open'
