@@ -10,7 +10,8 @@
     "test": "node --experimental-strip-types --test",
     "preview": "vite preview",
     "demo": "npm run build && node --experimental-strip-types src/cli/index.ts --demo",
-    "stdin": "npm run build && node --experimental-strip-types src/cli/index.ts --stdin"
+    "stdin": "npm run build && node --experimental-strip-types src/cli/index.ts --stdin",
+    "tail": "npm run build && node --experimental-strip-types src/cli/index.ts --tail"
   },
   "dependencies": {
     "react": "^19.3.1",
