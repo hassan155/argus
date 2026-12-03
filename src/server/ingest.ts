@@ -8,7 +8,7 @@ const EVENT_FIELDS = new Set([
   'status', 'latencyMs', 'requestId', 'details',
 ])
 
-export function normalizeLogRecord(value: unknown): LogEvent {
+export function normalizeLogRecord(value: unknown, inputSource?: string): LogEvent {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) {
     throw new TypeError('Log record must be a JSON object')
   }
@@ -29,7 +29,7 @@ export function normalizeLogRecord(value: unknown): LogEvent {
     id: typeof input.id === 'string' && input.id.length > 0 ? input.id : randomUUID(),
     timestamp,
     severity: SEVERITIES.has(severityText) ? severityText : 'WARN',
-    source: typeof input.source === 'string' && input.source.length > 0 ? input.source : 'stdin',
+    source: typeof input.source === 'string' && input.source.length > 0 ? input.source : inputSource ?? 'stdin',
     message: typeof input.message === 'string' ? input.message : 'Structured log event',
   }
 
@@ -43,24 +43,43 @@ export function normalizeLogRecord(value: unknown): LogEvent {
   return redactSensitive(event)
 }
 
+export interface IngestOptions {
+  source?: string
+  maxLineLength?: number
+  onDiagnostic?: (diagnostic: { kind: 'malformed' | 'oversized'; message: string }) => void
+}
+
 export function createNdjsonReader(
   onEvent: (event: LogEvent) => void,
   onError: (message: string) => void = (message) => console.error(message),
+  sourceOrOptions: string | IngestOptions = 'stdin',
 ) {
+  const options = typeof sourceOrOptions === 'string' ? { source: sourceOrOptions } : sourceOrOptions
   let buffer = ''
   let droppingOversizedLine = false
   const decoder = new TextDecoder()
-  const maxLineLength = 1_048_576
+  const maxLineLength = options.maxLineLength ?? 1_048_576
+  if (!Number.isInteger(maxLineLength) || maxLineLength <= 0) throw new RangeError('Maximum line length must be a positive integer')
+  const stats = { events: 0, malformedLines: 0, skippedLines: 0 }
 
   const consumeLine = (line: string) => {
     const trimmed = line.trim()
     if (!trimmed) return
     try {
-      onEvent(normalizeLogRecord(JSON.parse(trimmed)))
+      onEvent(normalizeLogRecord(JSON.parse(trimmed), options.source))
+      stats.events++
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-      onError(`Skipping invalid log line: ${message}`)
+      const message = `Skipping invalid log line: ${error instanceof Error ? error.message : String(error)}`
+      stats.malformedLines++
+      options.onDiagnostic?.({ kind: 'malformed', message })
+      onError(message)
     }
+  }
+  const skipOversizedLine = () => {
+    const message = `Skipping log line: exceeds maximum size of ${maxLineLength} characters`
+    stats.skippedLines++
+    options.onDiagnostic?.({ kind: 'oversized', message })
+    onError(message)
   }
 
   const writeText = (text: string) => {
@@ -79,7 +98,7 @@ export function createNdjsonReader(
         if (buffer.length > maxLineLength) {
           buffer = ''
           droppingOversizedLine = true
-          onError(`Skipping invalid log line: exceeds ${maxLineLength} characters`)
+          skipOversizedLine()
         }
         return
       }
@@ -87,7 +106,7 @@ export function createNdjsonReader(
       const line = buffer + text.slice(0, newline)
       buffer = ''
       if (line.length > maxLineLength) {
-        onError(`Skipping invalid log line: exceeds ${maxLineLength} characters`)
+        skipOversizedLine()
       } else {
         consumeLine(line.replace(/\r$/, ''))
       }
@@ -96,6 +115,7 @@ export function createNdjsonReader(
   }
 
   return {
+    stats,
     write(chunk: string | Uint8Array) {
       writeText(typeof chunk === 'string' ? chunk : decoder.decode(chunk, { stream: true }))
     },
@@ -103,7 +123,7 @@ export function createNdjsonReader(
       if (chunk !== undefined) this.write(chunk)
       writeText(decoder.decode())
       if (!droppingOversizedLine && buffer.trim()) {
-        if (buffer.length > maxLineLength) onError(`Skipping invalid log line: exceeds ${maxLineLength} characters`)
+        if (buffer.length > maxLineLength) skipOversizedLine()
         else consumeLine(buffer.replace(/\r$/, ''))
       }
       buffer = ''

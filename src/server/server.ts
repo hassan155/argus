@@ -2,6 +2,7 @@ import { createServer, type ServerResponse } from 'node:http'
 import { makeDemoEvent } from './demo.ts'
 import { createNdjsonReader } from './ingest.ts'
 import { redactSensitive } from './redact.ts'
+import { tailNdjsonFile, type LogTailer } from './tail.ts'
 import type { LogEvent, StreamSnapshot } from './event-types.js'
 
 const HOST = '127.0.0.1'
@@ -13,6 +14,7 @@ const events: LogEvent[] = []
 const clients = new Set<ServerResponse>()
 let sequence = 0
 let demoTimer: NodeJS.Timeout | undefined
+let activeTailer: LogTailer | undefined
 
 function send(res: ServerResponse, event: string, data: unknown) {
   res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)
@@ -97,7 +99,7 @@ const server = createServer((req, res) => {
     return
   }
   if (url.pathname === '/api/health') {
-    res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ ok: true, events: events.length }))
+    res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ ok: true, events: events.length, tail: activeTailer?.stats }))
     return
   }
   if (req.method === 'GET' || req.method === 'HEAD') {
@@ -107,8 +109,10 @@ const server = createServer((req, res) => {
   res.writeHead(405, { allow: 'GET, HEAD' }).end()
 })
 
-export function startServer(options: { demo?: boolean; stdin?: boolean; open?: boolean } = {}) {
+export function startServer(options: { demo?: boolean; stdin?: boolean; tailPath?: string; open?: boolean } = {}) {
   const port = Number(process.env.ARGUS_PORT ?? 4321)
+  let tailer: LogTailer | undefined
+  let tailerClosed: Promise<void> = Promise.resolve()
   server.listen(port, HOST, () => {
     const address = server.address()
     const activePort = address && typeof address === 'object' ? address.port : port
@@ -116,6 +120,11 @@ export function startServer(options: { demo?: boolean; stdin?: boolean; open?: b
     console.log(`Argus listening at ${url}`)
     if (options.demo) startDemo()
     if (options.stdin) attachStdin()
+    if (options.tailPath) {
+      tailer = tailNdjsonFile(options.tailPath, addEvent)
+      activeTailer = tailer
+      console.log(`Tailing NDJSON logs from ${options.tailPath}`)
+    }
     if (options.open) {
       const { spawn } = requireChildProcess()
       const command = process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? 'cmd' : 'xdg-open'
@@ -123,10 +132,19 @@ export function startServer(options: { demo?: boolean; stdin?: boolean; open?: b
       spawn(command, args, { detached: true, stdio: 'ignore' }).unref()
     }
   })
+  const stopInputs = () => {
+    if (demoTimer) {
+      clearInterval(demoTimer)
+      demoTimer = undefined
+    }
+    tailerClosed = tailer?.close() ?? Promise.resolve()
+    activeTailer = undefined
+  }
+  server.once('close', stopInputs)
   const shutdown = () => {
-    if (demoTimer) clearInterval(demoTimer)
+    stopInputs()
     for (const client of clients) client.end()
-    server.close()
+    void tailerClosed.finally(() => server.close())
   }
   process.once('SIGINT', shutdown)
   process.once('SIGTERM', shutdown)
