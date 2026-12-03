@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
+import Onboarding from './Onboarding.tsx'
 import type { LogEvent, Severity, StreamSnapshot } from './server/event-types'
 
 
@@ -147,12 +148,14 @@ function App() {
             <div className="toolbar-actions"><label className="search-box" htmlFor="event-search"><Icon name="search" size={15}/><input id="event-search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search events..."/><kbd>/</kbd></label><button className={`stream-toggle ${paused ? 'is-paused' : ''}`} onClick={() => setPaused((value) => !value)} aria-label={paused ? 'Resume stream' : 'Pause stream'}><Icon name={paused ? 'play' : 'pause'} size={14}/><span>{paused ? 'Paused' : 'Pause'}</span></button></div>
           </div>
           <div className="table-scroll argus-scroll">
-            <table className="event-table"><thead><tr><th>TIME</th><th>TYPE</th><th>SOURCE</th><th>EVENT</th><th>REQUEST</th><th>STATUS</th><th>LATENCY</th><th/></tr></thead>
-              <tbody>{visible.slice(0, 300).map((event) => <tr key={event.id} onClick={() => setSelected(event)} tabIndex={0} onKeyDown={(keyEvent) => { if (keyEvent.key === 'Enter') setSelected(event) }} className={selected?.id === event.id ? 'selected-row' : ''}>
-                <td className="time-cell argus-mono">{formatTime(event.timestamp)}</td><td><span className="severity-badge" style={severityStyle(event.severity)}>{event.severity}</span></td><td className="source-cell">{event.source}</td><td className="message-cell">{event.message}</td><td className="request-cell argus-mono">{event.method ? <><span className="method-tag">{event.method}</span> {event.path}</> : <span className="empty-value">—</span>}</td><td className="status-cell argus-mono">{event.status ? <span className={event.status >= 500 ? 'status-error' : event.status >= 400 ? 'status-warn' : 'status-ok'}>{event.status}</span> : <span className="empty-value">—</span>}</td><td className="latency-cell argus-mono">{event.latencyMs == null ? <span className="empty-value">—</span> : `${event.latencyMs} ms`}</td><td className="row-arrow"><Icon name="chevron" size={14}/></td>
-              </tr>)}</tbody>
-            </table>
-            {visible.length === 0 && <div className="empty-state"><span className="empty-state-icon"><Icon name="search" size={19}/></span><strong>No events match</strong><span>Try another search or event type.</span></div>}
+            {events.length === 0 && filter === 'ALL' && !query ? <Onboarding connected={connected}/> : <>
+              <table className="event-table"><thead><tr><th>TIME</th><th>TYPE</th><th>SOURCE</th><th>EVENT</th><th>REQUEST</th><th>STATUS</th><th>LATENCY</th><th/></tr></thead>
+                <tbody>{visible.slice(0, 300).map((event) => <tr key={event.id} onClick={() => setSelected(event)} tabIndex={0} onKeyDown={(keyEvent) => { if (keyEvent.key === 'Enter') setSelected(event) }} className={selected?.id === event.id ? 'selected-row' : ''}>
+                  <td className="time-cell argus-mono">{formatTime(event.timestamp)}</td><td><span className="severity-badge" style={severityStyle(event.severity)}>{event.severity}</span></td><td className="source-cell">{event.source}</td><td className="message-cell">{event.message}</td><td className="request-cell argus-mono">{event.method ? <><span className="method-tag">{event.method}</span> {event.path}</> : <span className="empty-value">—</span>}</td><td className="status-cell argus-mono">{event.status ? <span className={event.status >= 500 ? 'status-error' : event.status >= 400 ? 'status-warn' : 'status-ok'}>{event.status}</span> : <span className="empty-value">—</span>}</td><td className="latency-cell argus-mono">{event.latencyMs == null ? <span className="empty-value">—</span> : `${event.latencyMs} ms`}</td><td className="row-arrow"><Icon name="chevron" size={14}/></td>
+                </tr>)}</tbody>
+              </table>
+              {visible.length === 0 && <div className="empty-state"><span className="empty-state-icon"><Icon name="search" size={19}/></span><strong>No events match</strong><span>Try another search or event type.</span></div>}
+            </>}
           </div>
           <footer className="stream-footer"><span><span className={`live-dot ${connected ? '' : 'offline'}`}/>{paused ? 'Stream paused' : connected ? 'Streaming local events' : 'Waiting for server'}<span className="footer-separator">·</span>Newest first</span><span className="argus-mono">{visible.length.toLocaleString()} <span className="footer-muted">VISIBLE</span></span></footer>
         </section>
