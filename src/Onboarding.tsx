@@ -34,8 +34,9 @@ export default function Onboarding({ connected }: OnboardingProps) {
         <article>
           <span className="onboarding-step">02 · YOUR LOGS</span>
           <h3>Stream your own data</h3>
-          <p>Run Argus in stdin mode, then pipe each JSON event on its own line.</p>
+          <p>Pipe one JSON event per line, or follow a growing log file.</p>
           <code>cat app.ndjson | npm run stdin</code>
+          <code>npm run tail -- app.ndjson</code>
           <div className="sample-line"><code>{onboardingSample}</code><button type="button" className="copy-button" onClick={copySample}>{copied ? 'Copied' : 'Copy sample'}</button></div>
         </article>
       </div>

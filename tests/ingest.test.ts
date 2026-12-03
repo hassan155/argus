@@ -53,6 +53,16 @@ describe('NDJSON log ingestion', () => {
     assert.notEqual(event.details?.password, secret)
   })
 
+  it('flushes an unterminated record once when detached', () => {
+    const events: string[] = []
+    const reader = createNdjsonReader((event) => events.push(event.message))
+    reader.write('{"message":"final record"}')
+    reader.detach()
+    reader.detach()
+    assert.deepEqual(events, ['final record'])
+    assert.equal(reader.stats.events, 1)
+  })
+
   it('skips oversized lines and resumes at the next record', () => {
     const events: string[] = []
     const errors: string[] = []

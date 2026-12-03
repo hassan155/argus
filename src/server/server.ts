@@ -14,6 +14,7 @@ const events: LogEvent[] = []
 const clients = new Set<ServerResponse>()
 let sequence = 0
 let demoTimer: NodeJS.Timeout | undefined
+let detachStdin: (() => void) | undefined
 let activeTailer: LogTailer | undefined
 
 function send(res: ServerResponse, event: string, data: unknown) {
@@ -39,10 +40,14 @@ export function attachStdin(input: NodeJS.ReadableStream = process.stdin) {
   input.on('data', onData)
   input.on('end', onEnd)
   input.on('error', onError)
+  let detached = false
   return () => {
+    if (detached) return
+    detached = true
     input.off('data', onData)
     input.off('end', onEnd)
     input.off('error', onError)
+    reader.detach()
   }
 }
 
@@ -119,7 +124,7 @@ export function startServer(options: { demo?: boolean; stdin?: boolean; tailPath
     const url = `http://${HOST}:${activePort}`
     console.log(`Argus listening at ${url}`)
     if (options.demo) startDemo()
-    if (options.stdin) attachStdin()
+    if (options.stdin) detachStdin = attachStdin()
     if (options.tailPath) {
       tailer = tailNdjsonFile(options.tailPath, addEvent)
       activeTailer = tailer
@@ -137,6 +142,8 @@ export function startServer(options: { demo?: boolean; stdin?: boolean; tailPath
       clearInterval(demoTimer)
       demoTimer = undefined
     }
+    detachStdin?.()
+    detachStdin = undefined
     tailerClosed = tailer?.close() ?? Promise.resolve()
     activeTailer = undefined
   }

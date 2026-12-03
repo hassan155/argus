@@ -66,6 +66,32 @@ describe('local event server', () => {
     }
   })
 
+  it('flushes a final stdin record when input cleanup runs', async (context) => {
+    process.env.ARGUS_PORT = '0'
+    const server = startServer({ open: false })
+    const input = new PassThrough()
+    let detach = () => undefined
+    context.after(() => {
+      detach()
+      if (server.listening) server.close()
+      delete process.env.ARGUS_PORT
+    })
+    await new Promise<void>((resolve, reject) => {
+      server.once('listening', resolve)
+      server.once('error', reject)
+    })
+    const address = server.address()
+    assert.ok(address && typeof address === 'object')
+    const origin = `http://127.0.0.1:${address.port}`
+    detach = attachStdin(input)
+    input.write('{"message":"final stdin record"}')
+    const before = await fetch(`${origin}/api/health`).then((result) => result.json())
+    detach()
+    detach = () => undefined
+    const after = await fetch(`${origin}/api/health`).then((result) => result.json())
+    assert.equal(after.events, before.events + 1)
+  })
+
   it('streams redacted appended file records with file diagnostics', async (context) => {
     const directory = await mkdtemp(join(tmpdir(), 'argus-tail-server-'))
     const filePath = join(directory, 'app.ndjson')

@@ -57,6 +57,7 @@ export function createNdjsonReader(
   const options = typeof sourceOrOptions === 'string' ? { source: sourceOrOptions } : sourceOrOptions
   let buffer = ''
   let droppingOversizedLine = false
+  let closed = false
   const decoder = new TextDecoder()
   const maxLineLength = options.maxLineLength ?? 1_048_576
   if (!Number.isInteger(maxLineLength) || maxLineLength <= 0) throw new RangeError('Maximum line length must be a positive integer')
@@ -117,10 +118,13 @@ export function createNdjsonReader(
   return {
     stats,
     write(chunk: string | Uint8Array) {
+      if (closed) throw new Error('Cannot write to a closed NDJSON reader')
       writeText(typeof chunk === 'string' ? chunk : decoder.decode(chunk, { stream: true }))
     },
     end(chunk?: string | Uint8Array) {
+      if (closed) return
       if (chunk !== undefined) this.write(chunk)
+      closed = true
       writeText(decoder.decode())
       if (!droppingOversizedLine && buffer.trim()) {
         if (buffer.length > maxLineLength) skipOversizedLine()
@@ -128,6 +132,9 @@ export function createNdjsonReader(
       }
       buffer = ''
       droppingOversizedLine = false
+    },
+    detach() {
+      this.end()
     },
   }
 }
