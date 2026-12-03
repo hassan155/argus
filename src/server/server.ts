@@ -30,10 +30,18 @@ export function addEvent(event: LogEvent) {
 
 export function attachStdin(input: NodeJS.ReadableStream = process.stdin) {
   const reader = createNdjsonReader(addEvent)
+  const onData = (chunk: string) => reader.write(chunk)
+  const onEnd = () => reader.end()
+  const onError = (error: Error) => console.error(`Stdin read error: ${error.message}`)
   input.setEncoding('utf8')
-  input.on('data', (chunk: string) => reader.write(chunk))
-  input.on('end', () => reader.end())
-  input.on('error', (error: Error) => console.error(`Stdin read error: ${error.message}`))
+  input.on('data', onData)
+  input.on('end', onEnd)
+  input.on('error', onError)
+  return () => {
+    input.off('data', onData)
+    input.off('end', onEnd)
+    input.off('error', onError)
+  }
 }
 
 function serveUi(pathname: string, res: ServerResponse) {
@@ -100,14 +108,18 @@ const server = createServer((req, res) => {
 })
 
 export function startServer(options: { demo?: boolean; stdin?: boolean; open?: boolean } = {}) {
-  server.listen(PORT, HOST, () => {
-    console.log(`Argus listening at http://${HOST}:${PORT}`)
+  const port = Number(process.env.ARGUS_PORT ?? 4321)
+  server.listen(port, HOST, () => {
+    const address = server.address()
+    const activePort = address && typeof address === 'object' ? address.port : port
+    const url = `http://${HOST}:${activePort}`
+    console.log(`Argus listening at ${url}`)
     if (options.demo) startDemo()
     if (options.stdin) attachStdin()
     if (options.open) {
       const { spawn } = requireChildProcess()
       const command = process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? 'cmd' : 'xdg-open'
-      const args = process.platform === 'win32' ? ['/c', 'start', '', `http://${HOST}:${PORT}`] : [`http://${HOST}:${PORT}`]
+      const args = process.platform === 'win32' ? ['/c', 'start', '', url] : [url]
       spawn(command, args, { detached: true, stdio: 'ignore' }).unref()
     }
   })
