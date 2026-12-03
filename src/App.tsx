@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import Onboarding from './Onboarding.tsx'
-import type { LogEvent, Severity, StreamSnapshot } from './server/event-types'
+import { calculateSessionMetrics, createEventExport, initialEventStream, matchesEvent, rateHistory, reduceEventStream, type EventFilter, type EventStreamState } from './dashboard-utils.ts'
+import type { LogEvent, Severity, StreamSnapshot } from './server/event-types.ts'
 
-
-type Filter = 'ALL' | Severity
-const filters: Filter[] = ['ALL', 'INFO', 'WARN', 'ERROR', 'HTTP']
+const filters: EventFilter[] = ['ALL', 'INFO', 'WARN', 'ERROR', 'HTTP']
+const STREAM_LIMIT = 2_000
+const formatSessionTime = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' })
 
 function Icon({ name, size = 16 }: { name: 'eye' | 'search' | 'sun' | 'moon' | 'pause' | 'play' | 'close' | 'chevron' | 'pulse' | 'copy'; size?: number }) {
   const common = { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round' as const, strokeLinejoin: 'round' as const, 'aria-hidden': true as const }
@@ -42,15 +43,17 @@ function severityStyle(severity: Severity): React.CSSProperties {
 
 function App() {
   const [theme, setTheme] = useState<'dark' | 'light'>(initialTheme)
-  const [events, setEvents] = useState<LogEvent[]>([])
-  const [pendingEvents, setPendingEvents] = useState<LogEvent[]>([])
-  const [filter, setFilter] = useState<Filter>('ALL')
+  const [stream, setStream] = useState<EventStreamState>(initialEventStream)
+  const [filter, setFilter] = useState<EventFilter>('ALL')
   const [query, setQuery] = useState('')
   const [selected, setSelected] = useState<LogEvent | null>(null)
-  const [paused, setPaused] = useState(false)
   const [connected, setConnected] = useState(false)
   const [now, setNow] = useState(Date.now())
+  const [sessionStarted] = useState(Date.now())
   const [copied, setCopied] = useState(false)
+  const inspectorRef = useRef<HTMLElement>(null)
+  const closeDetailsRef = useRef<HTMLButtonElement>(null)
+  const { events, pending, dropped, paused } = stream
 
   useEffect(() => {
     const source = new EventSource('/api/events')
@@ -58,21 +61,15 @@ function App() {
     source.onerror = () => setConnected(false)
     source.addEventListener('snapshot', (message) => {
       const snapshot = JSON.parse((message as MessageEvent).data) as StreamSnapshot
-      setEvents(snapshot.events)
+      setStream((current) => reduceEventStream(current, { type: 'snapshot', snapshot }, STREAM_LIMIT))
     })
     source.addEventListener('log', (message) => {
       const event = JSON.parse((message as MessageEvent).data) as LogEvent
-      setPendingEvents((current) => [...current.slice(-1999), event])
+      setStream((current) => reduceEventStream(current, { type: 'log', event }, STREAM_LIMIT))
     })
     const clock = window.setInterval(() => setNow(Date.now()), 1000)
     return () => { source.close(); window.clearInterval(clock) }
   }, [])
-
-  useEffect(() => {
-    if (paused || pendingEvents.length === 0) return
-    setEvents((current) => [...current, ...pendingEvents].slice(-2000))
-    setPendingEvents([])
-  }, [paused, pendingEvents])
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme
@@ -81,40 +78,60 @@ function App() {
 
   useEffect(() => {
     const keydown = (event: KeyboardEvent) => {
-      if (event.target instanceof HTMLInputElement) return
+      if (event.key === 'Escape') { setSelected(null); return }
+      if (event.target instanceof Element && event.target.closest('input, textarea, select, button, a, [contenteditable="true"]')) return
+      if (event.metaKey || event.ctrlKey || event.altKey || event.repeat) return
+      if (selected) {
+        if (event.key !== 'Tab') return
+        const focusable = inspectorRef.current?.querySelectorAll<HTMLElement>('button:not(:disabled), a[href], input, [tabindex="0"]')
+        if (!focusable?.length) return
+        const first = focusable[0]
+        const last = focusable[focusable.length - 1]
+        if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus() }
+        else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus() }
+        return
+      }
       if (event.key === '/') { event.preventDefault(); document.getElementById('event-search')?.focus() }
-      if (event.code === 'Space') { event.preventDefault(); setPaused((value) => !value) }
+      if (event.code === 'Space') { event.preventDefault(); setStream((current) => reduceEventStream(current, { type: 'setPaused', paused: !current.paused })) }
       if (event.key.toLowerCase() === 't') setTheme((value) => value === 'dark' ? 'light' : 'dark')
-      if (event.key === 'Escape') setSelected(null)
-      if (event.key.toLowerCase() === 'c') setEvents([])
+      if (event.key.toLowerCase() === 'c') setStream((current) => reduceEventStream(current, { type: 'clear' }))
     }
     window.addEventListener('keydown', keydown)
     return () => window.removeEventListener('keydown', keydown)
-  }, [])
+  }, [selected])
 
-  const visible = useMemo(() => {
-    let regex: RegExp | null = null
-    if (query.startsWith('/') && query.lastIndexOf('/') > 0) {
-      try { regex = new RegExp(query.slice(1, query.lastIndexOf('/')), query.slice(query.lastIndexOf('/') + 1) || 'i') } catch { regex = null }
-    }
-    return events.filter((event) => {
-      const matchesFilter = filter === 'ALL' || event.severity === filter
-      const content = `${event.source} ${event.message} ${event.method ?? ''} ${event.path ?? ''} ${event.status ?? ''}`
-      return matchesFilter && (!query || (regex ? regex.test(content) : content.toLowerCase().includes(query.toLowerCase())))
-    }).slice().reverse()
-  }, [events, filter, query])
+  useEffect(() => {
+    if (!selected) return
+    const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    closeDetailsRef.current?.focus()
+    return () => previousFocus?.focus()
+  }, [selected])
 
-  const errors = events.filter((event) => event.severity === 'ERROR' || (event.status ?? 0) >= 500).length
-  const errorRate = events.length ? Math.round(errors / events.length * 100) : 0
-  const latencies = events.flatMap((event) => event.latencyMs == null ? [] : [event.latencyMs])
-  const avgLatency = latencies.length ? Math.round(latencies.reduce((sum, value) => sum + value, 0) / latencies.length) : 0
-  const rates = [0, 1, 2, 3, 4, 5, 6, 7].map((index) => Math.max(3, Math.round(((events.length + index * 3) % 13) / 13 * 22)))
+  const visible = useMemo(() => events.filter((event) => matchesEvent(event, query, filter)).reverse(), [events, filter, query])
+  const metrics = useMemo(() => calculateSessionMetrics(events, now), [events, now])
+  const rates = useMemo(() => rateHistory(events, now), [events, now])
+  const peakRate = Math.max(1, ...rates)
+  const isFiltered = filter !== 'ALL' || query.length > 0
 
   async function copyDetails() {
     if (!selected) return
-    await navigator.clipboard.writeText(JSON.stringify(selected, null, 2))
-    setCopied(true)
-    window.setTimeout(() => setCopied(false), 1400)
+    try {
+      await navigator.clipboard.writeText(JSON.stringify(selected, null, 2))
+      setCopied(true)
+      window.setTimeout(() => setCopied(false), 1400)
+    } catch {
+      setCopied(false)
+    }
+  }
+
+  function exportEvents() {
+    const blob = new Blob([createEventExport(visible.toReversed(), filter, query)], { type: 'application/json' })
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `argus-${isFiltered ? 'filtered-' : ''}events.json`
+    link.click()
+    window.setTimeout(() => URL.revokeObjectURL(url), 0)
   }
 
   return (
@@ -125,44 +142,45 @@ function App() {
           <div className="live-state"><span className={`live-dot ${connected ? '' : 'offline'}`}/><span>{connected ? 'LIVE' : 'CONNECTING'}</span></div>
           <div className="header-separator"/>
           <button className="icon-button" aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`} onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}><Icon name={theme === 'dark' ? 'sun' : 'moon'}/></button>
-          <button className="export-button" onClick={() => { const blob = new Blob([JSON.stringify(visible.slice().reverse(), null, 2)], { type: 'application/json' }); const link = document.createElement('a'); link.href = URL.createObjectURL(blob); link.download = 'argus-events.json'; link.click(); URL.revokeObjectURL(link.href) }}>Export <span className="argus-mono">↓</span></button>
+          <button className="export-button" onClick={exportEvents} disabled={visible.length === 0} title={isFiltered ? 'Download only events matching the current filters' : 'Download all retained events; review before sharing'}>Export{isFiltered ? ' filtered' : ''} <span className="argus-mono">↓</span></button>
         </div>
       </header>
 
       <main id="top" className="main-content">
         <section className="page-heading">
           <div><div className="eyebrow"><span className="eyebrow-line"/>DEVELOPMENT SESSION</div><h1>Event stream</h1><p className="subheading">A clear view of what your application is doing.</p></div>
-          <div className="session-meta"><span className="session-label">SESSION STARTED</span><span className="argus-mono">{new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' }).format(new Date(now - 42000))}</span></div>
+          <div className="session-meta"><span className="session-label">SESSION STARTED</span><span className="argus-mono">{formatSessionTime.format(new Date(sessionStarted))}</span></div>
         </section>
 
         <section className="metrics" aria-label="Session telemetry">
-          <div className="metric"><div className="metric-label"><Icon name="pulse" size={14}/> EVENTS / SEC</div><div className="metric-value argus-mono">{connected ? '1.2' : '—'}<span className="metric-unit">eps</span></div><div className="sparkline" aria-label="Recent event rate">{rates.map((height, index) => <span key={index} style={{ height: `${height}px` }}/>)}</div></div>
-          <div className="metric"><div className="metric-label"><span className="metric-dot error-dot"/> ERROR RATE</div><div className="metric-value argus-mono">{events.length ? `${errorRate}%` : '—'}</div><div className="metric-foot">{errors} errors in this session</div></div>
-          <div className="metric"><div className="metric-label"><span className="metric-dot latency-dot"/> AVG LATENCY</div><div className="metric-value argus-mono">{latencies.length ? avgLatency : '—'}<span className="metric-unit">ms</span></div><div className="metric-foot">Across {latencies.length} HTTP requests</div></div>
+          <div className="metric"><div className="metric-label"><Icon name="pulse" size={14}/> EVENTS / SEC</div><div className="metric-value argus-mono">{metrics.eventsPerSecond.toFixed(1)}<span className="metric-unit">eps</span></div><div className="metric-foot">Actual rate over 10 seconds</div><div className="sparkline" aria-label={`Event rate over the last 8 seconds: ${rates.join(', ')} events per second`}>{rates.map((rate, index) => <span key={index} style={{ height: `${Math.max(2, rate / peakRate * 24)}px` }}/>)}</div></div>
+          <div className="metric"><div className="metric-label"><span className="metric-dot error-dot"/> ERROR RATE</div><div className="metric-value argus-mono">{events.length ? `${metrics.errorRate}%` : '—'}</div><div className="metric-foot">{metrics.errors} errors in retained events</div></div>
+          <div className="metric"><div className="metric-label"><span className="metric-dot latency-dot"/> AVG LATENCY</div><div className="metric-value argus-mono">{metrics.averageLatencyMs ?? '—'}<span className="metric-unit">ms</span></div><div className="metric-foot">Across {metrics.latencyRequestCount} HTTP requests</div></div>
           <div className="metric metric-count"><div className="metric-label">RETAINED EVENTS</div><div className="metric-value argus-mono">{events.length.toLocaleString()}<span className="metric-unit">/ 2k</span></div><div className="metric-foot">In-memory session buffer</div></div>
         </section>
 
         <section className="stream-panel" aria-label="Live event stream">
           <div className="stream-toolbar">
             <div className="filter-list" role="tablist" aria-label="Filter by event type">{filters.map((item) => <button key={item} role="tab" aria-selected={filter === item} className={`filter-pill ${filter === item ? 'active' : ''} ${item !== 'ALL' ? `filter-${item.toLowerCase()}` : ''}`} onClick={() => setFilter(item)}>{item === 'ALL' ? 'All events' : item}</button>)}</div>
-            <div className="toolbar-actions"><label className="search-box" htmlFor="event-search"><Icon name="search" size={15}/><input id="event-search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search events..."/><kbd>/</kbd></label><button className={`stream-toggle ${paused ? 'is-paused' : ''}`} onClick={() => setPaused((value) => !value)} aria-label={paused ? 'Resume stream' : 'Pause stream'}><Icon name={paused ? 'play' : 'pause'} size={14}/><span>{paused ? 'Paused' : 'Pause'}</span></button></div>
+            <div className="toolbar-actions"><label className="search-box" htmlFor="event-search"><Icon name="search" size={15}/><input id="event-search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search events..."/><kbd>/</kbd></label><button className={`stream-toggle ${paused ? 'is-paused' : ''}`} onClick={() => setStream((current) => reduceEventStream(current, { type: 'setPaused', paused: !current.paused }, STREAM_LIMIT))} aria-label={paused ? 'Resume stream' : 'Pause stream'}><Icon name={paused ? 'play' : 'pause'} size={14}/><span>{paused ? 'Resume' : 'Pause'}</span></button></div>
           </div>
           <div className="table-scroll argus-scroll">
             {events.length === 0 && filter === 'ALL' && !query ? <Onboarding connected={connected}/> : <>
               <table className="event-table"><thead><tr><th>TIME</th><th>TYPE</th><th>SOURCE</th><th>EVENT</th><th>REQUEST</th><th>STATUS</th><th>LATENCY</th><th/></tr></thead>
-                <tbody>{visible.slice(0, 300).map((event) => <tr key={event.id} onClick={() => setSelected(event)} tabIndex={0} onKeyDown={(keyEvent) => { if (keyEvent.key === 'Enter') setSelected(event) }} className={selected?.id === event.id ? 'selected-row' : ''}>
-                  <td className="time-cell argus-mono">{formatTime(event.timestamp)}</td><td><span className="severity-badge" style={severityStyle(event.severity)}>{event.severity}</span></td><td className="source-cell">{event.source}</td><td className="message-cell">{event.message}</td><td className="request-cell argus-mono">{event.method ? <><span className="method-tag">{event.method}</span> {event.path}</> : <span className="empty-value">—</span>}</td><td className="status-cell argus-mono">{event.status ? <span className={event.status >= 500 ? 'status-error' : event.status >= 400 ? 'status-warn' : 'status-ok'}>{event.status}</span> : <span className="empty-value">—</span>}</td><td className="latency-cell argus-mono">{event.latencyMs == null ? <span className="empty-value">—</span> : `${event.latencyMs} ms`}</td><td className="row-arrow"><Icon name="chevron" size={14}/></td>
+                <tbody>{visible.slice(0, 300).map((event) => <tr key={event.id} onClick={() => setSelected(event)} className={selected?.id === event.id ? 'selected-row' : ''}>
+                  <td className="time-cell argus-mono">{formatTime(event.timestamp)}</td><td><span className="severity-badge" style={severityStyle(event.severity)}>{event.severity}</span></td><td className="source-cell">{event.source}</td><td className="message-cell">{event.message}</td><td className="request-cell argus-mono">{event.method ? <><span className="method-tag">{event.method}</span> {event.path}</> : <span className="empty-value">—</span>}</td><td className="status-cell argus-mono">{event.status ? <span className={event.status >= 500 ? 'status-error' : event.status >= 400 ? 'status-warn' : 'status-ok'}>{event.status}</span> : <span className="empty-value">—</span>}</td><td className="latency-cell argus-mono">{event.latencyMs == null ? <span className="empty-value">—</span> : `${event.latencyMs} ms`}</td><td className="row-arrow"><button className="row-inspect-button" aria-label={`Inspect ${event.severity} event from ${event.source}: ${event.message}`} onClick={(clickEvent) => { clickEvent.stopPropagation(); setSelected(event) }}><Icon name="chevron" size={14}/></button></td>
                 </tr>)}</tbody>
               </table>
-              {visible.length === 0 && <div className="empty-state"><span className="empty-state-icon"><Icon name="search" size={19}/></span><strong>No events match</strong><span>Try another search or event type.</span></div>}
+              {visible.length === 0 && <div className="empty-state"><span className="empty-state-icon"><Icon name="search" size={19}/></span><strong>No events match</strong><span>Try another search or event type.</span><button className="copy-button" onClick={() => { setFilter('ALL'); setQuery('') }}>Clear filters</button></div>}
             </>}
           </div>
-          <footer className="stream-footer"><span><span className={`live-dot ${connected ? '' : 'offline'}`}/>{paused ? 'Stream paused' : connected ? 'Streaming local events' : 'Waiting for server'}<span className="footer-separator">·</span>Newest first</span><span className="argus-mono">{visible.length.toLocaleString()} <span className="footer-muted">VISIBLE</span></span></footer>
+          {paused && <div className="pause-notice" role="status">{pending.toLocaleString()} buffered · {dropped.toLocaleString()} dropped this session. The queue holds up to 2,000 events. Resume to append buffered events.</div>}
+          <footer className="stream-footer"><span><span className={`live-dot ${connected ? '' : 'offline'}`}/>{paused ? 'Stream paused' : connected ? 'Streaming local events' : 'Waiting for server'}<span className="footer-separator">·</span>Newest first</span><span className="argus-mono">{visible.length.toLocaleString()} <span className="footer-muted">MATCHING</span> · {events.length.toLocaleString()} <span className="footer-muted">RETAINED</span></span></footer>
         </section>
         <div className="keyboard-hint"><span>Press <kbd>/</kbd> to search <span className="hint-divider"/> <kbd>space</kbd> to pause <span className="hint-divider"/> <kbd>t</kbd> theme <span className="hint-divider"/> <kbd>c</kbd> clear <span className="hint-divider"/> <kbd>esc</kbd> close</span><span>Local by design <span className="local-lock">◈</span></span></div>
       </main>
 
-      {selected && <><button className="drawer-backdrop" aria-label="Close event details" onClick={() => setSelected(null)}/><aside className="inspector" aria-label="Event details"><div className="inspector-head"><div><div className="eyebrow"><span className="eyebrow-line"/>EVENT INSPECTOR</div><h2>Event details</h2></div><button className="icon-button close-button" onClick={() => setSelected(null)} aria-label="Close details"><Icon name="close"/></button></div><div className="inspector-content argus-scroll"><div className="detail-title"><span className="severity-badge" style={severityStyle(selected.severity)}>{selected.severity}</span><span className="argus-mono detail-time">{formatTime(selected.timestamp)}</span></div><p className="detail-message">{selected.message}</p><div className="detail-section"><h3>EVENT</h3><dl><dt>Source</dt><dd>{selected.source}</dd><dt>Event ID</dt><dd className="argus-mono">{selected.id}</dd>{selected.requestId && <><dt>Request ID</dt><dd className="argus-mono">{selected.requestId}</dd></>}</dl></div>{selected.method && <div className="detail-section"><h3>HTTP REQUEST</h3><dl><dt>Method</dt><dd className="argus-mono">{selected.method}</dd><dt>Path</dt><dd className="argus-mono">{selected.path}</dd><dt>Status</dt><dd className="argus-mono">{selected.status}</dd><dt>Latency</dt><dd className="argus-mono">{selected.latencyMs} ms</dd></dl></div>}{selected.details && <div className="detail-section"><div className="detail-section-head"><h3>PAYLOAD</h3><button className="copy-button" onClick={copyDetails}><Icon name="copy" size={13}/>{copied ? 'Copied' : 'Copy JSON'}</button></div><pre className="json-view argus-scroll">{JSON.stringify(selected.details, null, 2)}</pre></div>}<div className="detail-note">Captured locally · never leaves this device</div></div></aside></>}
+      {selected && <><button className="drawer-backdrop" tabIndex={-1} aria-label="Close event details" onClick={() => setSelected(null)}/><aside ref={inspectorRef} className="inspector" role="dialog" aria-modal="true" aria-labelledby="inspector-title"><div className="inspector-head"><div><div className="eyebrow"><span className="eyebrow-line"/>EVENT INSPECTOR</div><h2 id="inspector-title">Event details</h2></div><button ref={closeDetailsRef} className="icon-button close-button" onClick={() => setSelected(null)} aria-label="Close details"><Icon name="close"/></button></div><div className="inspector-content argus-scroll"><div className="detail-title"><span className="severity-badge" style={severityStyle(selected.severity)}>{selected.severity}</span><span className="argus-mono detail-time">{formatTime(selected.timestamp)}</span></div><p className="detail-message">{selected.message}</p><div className="detail-section"><h3>EVENT</h3><dl><dt>Source</dt><dd>{selected.source}</dd><dt>Event ID</dt><dd className="argus-mono">{selected.id}</dd>{selected.requestId && <><dt>Request ID</dt><dd className="argus-mono">{selected.requestId}</dd></>}</dl></div>{selected.method && <div className="detail-section"><h3>HTTP REQUEST</h3><dl><dt>Method</dt><dd className="argus-mono">{selected.method}</dd><dt>Path</dt><dd className="argus-mono">{selected.path}</dd><dt>Status</dt><dd className="argus-mono">{selected.status}</dd><dt>Latency</dt><dd className="argus-mono">{selected.latencyMs} ms</dd></dl></div>}{selected.details && <div className="detail-section"><div className="detail-section-head"><h3>PAYLOAD</h3><button className="copy-button" onClick={copyDetails}><Icon name="copy" size={13}/>{copied ? 'Copied' : 'Copy JSON'}</button></div><pre className="json-view argus-scroll">{JSON.stringify(selected.details, null, 2)}</pre></div>}<div className="detail-note">Stdin events use key-based redaction before streaming. Secrets in message text are not detected. Exports are not sanitized; review before sharing.</div></div></aside></>}
     </div>
   )
 }
